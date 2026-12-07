@@ -1870,6 +1870,8 @@
     })();
     window.WhaleCompanion = WhaleCompanion;
 
+    let useBackend = false;
+
     // Arduino UNO R3 Pneumatic Linkage (Web Serial API 9600 baud + Python Backend Serial fallback)
     const ArduinoLink = (() => {
       const BAUD = 9600;
@@ -1957,6 +1959,7 @@
 
         // Show manual port input only when browser lacks Web Serial and local Python backend is active
         portRow.classList.toggle("show", !supportsWebSerial() && useBackend && !isConnected);
+        window.dispatchEvent(new CustomEvent("arduino-link-state"));
       }
 
       function highlightMode(clusterId) {
@@ -2146,7 +2149,7 @@
         const mode = selTrigger.value;
         const shouldFire = (mode === "every_turn")
           || !!em.stable.switched
-          || (lastSentCmd !== cmd && (lastSentCmd !== null || cmd !== "3"));
+          || lastSentCmd !== cmd;
         if (!shouldFire) return { sent: false, cmd, mode: MODE_NAME[cmd], reason: "unchanged_mood" };
 
         return await sendCommand(cmd, em.stable.cluster_id);
@@ -2212,7 +2215,6 @@
     window.ArduinoLink = ArduinoLink;
 
     const browserEngine = new BrowserCompanionEngine();
-    let useBackend = false;
     let appState = null;
     let isSending = false;
 
@@ -2390,7 +2392,9 @@
       const hwTag = disp?.sent ? ` · UNO已发 #${cmdCode}` : "";
       const hwStatusText = disp?.sent
         ? `已发 #${cmdCode}`
-        : (disp?.reason === "unchanged_mood" ? `未重发(同情绪 #${cmdCode})` : (disp?.reason === "auto_sync_disabled" ? "自动联动已关闭" : "未连接"));
+        : ({ unchanged_mood: `未重发(同情绪 #${cmdCode})`, auto_sync_disabled: "自动联动已关闭",
+             ble_disconnected: "蓝牙已断开，请重连", write_error: "发送失败，请查看硬件日志",
+             backend_error: "后端通信失败" }[disp?.reason] || "未连接");
       refs.pill.innerHTML = `
         <span>${em.stable_cluster.emoji}</span>
         <strong style="color:${em.stable_cluster.color}">${escapeHtml(em.stable_cluster.label)}</strong>
@@ -2780,5 +2784,7 @@
     }
     boot();
   </script>
+  <script src="assets/ble/hc05-ble.js"></script>
+  <script src="assets/ble/hc05-page.js"></script>
 </body>
 </html>

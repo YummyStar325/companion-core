@@ -1,10 +1,10 @@
 """Optional zero-crash Arduino UNO R3 USB Serial bridge for 5-emotion pneumatic linkage.
 
 Protocol (matching arduino/pneumatic_companion/pneumatic_companion.ino, 9600 baud):
-  '1' -> joy     (A -> B -> C rises and falls, repeat twice)
+  '1' -> joy     (A -> B -> C rises and falls, repeat three times)
   '2' -> warmth  (accumulate A, then B, then C; retain air)
-  '3' -> calm    (reset vent, idle with no pumping)
-  '4' -> sadness (B only, gentle trial fill and longer release)
+  '3' -> calm    (A -> B -> C breathing, repeat twice)
+  '4' -> sadness (A only, long hold then four short sobs, three rounds)
   '5' -> anger   (A+B+C together, three grouped pulses)
   '0' -> STOP + VENT immediately (safety kill switch)
   '?' -> print firmware help banner
@@ -302,7 +302,7 @@ class ArduinoSerialBridge:
             should_fire = (
                 self.trigger_mode == "every_turn"
                 or switched
-                or (turn_count == 1 and cmd != ARDUINO_EMOTION_COMMANDS["calm"])
+                or turn_count == 1
             )
             if not should_fire:
                 return {"sent": False, "cmd": cmd, "mode": ARDUINO_MODE_LABELS.get(cmd), "emotion_id": cluster_id, "reason": "unchanged_mood"}
