@@ -2,6 +2,7 @@
 (function () {
   "use strict";
   const link = window.ArduinoLink;
+  const motion = window.WhaleCompanion?.motion;
   if (!link || !window.HC05BleTransport) throw new Error("BLE脚本未加载，请同时部署assets/ble中的两个脚本。");
   const usbButton = document.getElementById("btnArduinoConnect");
   const stopButton = document.getElementById("btnArduinoStop");
@@ -74,12 +75,14 @@
 
   const ble = new window.HC05BleTransport({
     onLine: line => {
+      motion?.receive(line);
       log("rx", line);
       const ack = /^ACK ([0-5])$/.exec(line);
       if (ack) { clearTimeout(pendingAcks.get(ack[1])); pendingAcks.delete(ack[1]); }
       if (line === "READY") log("sys", "收到UNO启动标记；若动作时反复出现，请检查UNO/蓝牙供电是否重启。");
     },
     onDisconnect: error => {
+      motion?.stop();
       lastSent = null;
       clearAcks();
       stopHeartbeat();
@@ -175,6 +178,7 @@
   }
 
   function disconnectBLE() {
+    motion?.stop();
     ++session;
     selected = false;
     connecting = false;
@@ -200,12 +204,14 @@
       pendingAcks.delete(cmd);
       log("sys", "CMD " + cmd + "未收到UNO的ACK；GATT写入成功不代表UNO已执行，请检查UART接线/波特率/供电。");
     }, 3000));
+    const abort = motion?.play(cmd);
     try {
       await ble.send(cmd + "\n");
       lastSent = cmd === "0" ? null : cmd;
       log("tx", "CMD " + cmd + "（已写入蓝牙，执行状态以UNO回执为准）");
       return { sent: true, cmd, emotion_id: emotionId, reason: "ok", transport: "ble" };
     } catch (error) {
+      abort?.();
       clearTimeout(pendingAcks.get(cmd));
       pendingAcks.delete(cmd);
       log("sys", "蓝牙发送失败，未自动重发：" + error.message);
@@ -222,9 +228,12 @@
     if (!selected) return original.dispatchEmotion(emotion);
     if (!emotion?.stable) return null;
     link.highlightMode(emotion.stable.cluster_id);
-    if (emotion.arduino_dispatch?.sent) return emotion.arduino_dispatch;
+    if (emotion.arduino_dispatch?.sent) return original.dispatchEmotion(emotion);
     const cmd = link.resolveCmd(emotion.stable.cluster_id, emotion.stable_cluster);
-    if (!auto.checked) return { sent: false, cmd, reason: "auto_sync_disabled" };
+    if (!auto.checked) {
+      motion?.play(cmd, true);
+      return { sent: false, cmd, reason: "auto_sync_disabled" };
+    }
     if (!cmd) return null;
     if (ble.connected && trigger.value !== "every_turn" && !emotion.stable.switched && lastSent === cmd) {
       return { sent: false, cmd, reason: "unchanged_mood" };

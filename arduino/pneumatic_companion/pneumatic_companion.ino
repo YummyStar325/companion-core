@@ -1,4 +1,5 @@
 /*
+ * Momo 小鲸鱼 · 五种情绪拟态版（与 Emotion5_UNO_Mimic 同步）
  * Arduino UNO R3：五个低电平触发继电器，控制一个气泵和四个电磁阀。
  * USB串口或HC-05蓝牙均可接收指令：输入1～5播放一次，输入0停泵并泄气。
  * USB串口9600波特率；HC-05接D10/D11，模块UART数据模式也须匹配BT_BAUD。
@@ -8,7 +9,7 @@
  *
  * 【经常修改的位置】下方“二、动作参数区”：充气、保持、放气、间隔、重复次数。
  * 所有以_MS结尾的时间，单位都是毫秒：1000毫秒=1秒，200毫秒=0.2秒。
- * 例如：把SAD_FILL_MS从100改成200，就是悲伤模式的A气囊充气0.2秒。
+ * 例如，SAD_FILL_MS = 350 表示悲伤模式每轮开头给 A 充气 0.35 秒。
  * 修改后保存并重新上传到UNO，新的参数才会生效。
  *
  * 这是按时间控制的演示程序，尚未读取压力传感器，也没有气压阈值保护。
@@ -41,57 +42,56 @@ const uint8_t ALL_BAGS = BAG_A | BAG_B | BAG_C; // 同时打开A、B、C入口�
 // 组合例子：BAG_A | BAG_B 表示A+B；BAG_A | BAG_C 表示A+C。
 
 // ==================== 二、动作参数区：主要修改这里 ====================
-// 下面保留原来的全部时间数值；这些是试调起点，不代表压力百分比或安全气压。
+// A 在上、B 在中、C 在下。以下时间均为毫秒，放气计时结束并不保证气囊已经排空。
+// 【通用时间】每次开泵前先切换阀门。整段开始和结束各排气一次，循环之间不插入整段排气。
+const uint16_t VALVE_SETTLE_MS = 100;         // 选通气囊、关闭排气后，给阀门留出到位时间。
+const uint16_t RESET_VENT_MS = 2000;          // 收到新模式后先一起放气，再开始第一轮。
+const uint16_t END_VENT_MS = 2000;            // 最后一轮结束后一起放气，回传 DONE 后气路保持打开。
 
-// 【通用时间】每个充气动作都会先切换阀门，再启动气泵。
-const uint16_t VALVE_SETTLE_MS = 100;         // 阀门切换后等待100毫秒，再开泵。
-const uint16_t RESET_VENT_MS = 2000;          // 输入新模式后，先全部泄气2000毫秒，再开始动作。
-const uint16_t END_VENT_MS = 2000;            // 模式结束前的全部泄气等待时间；结束后排气仍保持打开。
+// 【1 喜悦】从下往上跃起，最上方再轻弹一下。每行依次写充气、保持、放气。
+const uint8_t JOY_ROUNDS = 2;                 // C → B → A → A轻弹，整套重复两轮。
+const uint16_t JOY_C_FILL_MS = 190, JOY_C_HOLD_MS = 70,  JOY_C_VENT_MS = 300;  // 下部 C 起跳。
+const uint16_t JOY_B_FILL_MS = 210, JOY_B_HOLD_MS = 70,  JOY_B_VENT_MS = 300;  // 中部 B 接力。
+const uint16_t JOY_A_FILL_MS = 240, JOY_A_HOLD_MS = 100, JOY_A_VENT_MS = 360;  // 上部 A 鼓起。
+const uint16_t JOY_BOUNCE_GAP_MS = 180;       // A 第一次放气后，停顿多久再轻弹。
+const uint16_t JOY_BOUNCE_FILL_MS = 150, JOY_BOUNCE_HOLD_MS = 50, JOY_BOUNCE_VENT_MS = 400; // A 轻弹。
 
-// 【1 喜悦】A充气→保持→放气→间隔，再轮到B、C；整套顺序重复指定轮数。
-const uint8_t JOY_ROUNDS = 3;                 // A→B→C算一轮；现在做3轮。
-const uint16_t JOY_FILL_MS = 250;             // 每个气囊每次开泵充气250毫秒（A/B/C相同）。
-const uint16_t JOY_HOLD_MS = 80;              // 每次充气后，停泵并关闭排气，保持80毫秒。
-const uint16_t JOY_VENT_MS = 300;             // 每个气囊放气300毫秒。
-const uint16_t JOY_GAP_MS = 100;              // 本气囊放气后，等待100毫秒，再处理下一个气囊。
+// 【2 温暖】从中间向两端贴靠。B → A → C 依次累积，两端先松开，B 最后松开。
+const uint8_t WARM_ROUNDS = 2;                 // 一次拥抱算一轮，输入 2 后连续做两轮。
+const uint16_t WARM_B_FILL_MS = 170;          // 中部 B 先充气。
+const uint16_t WARM_B_HOLD_MS = 420;          // B 先贴住，再接 A。
+const uint16_t WARM_A_FILL_MS = 150;          // 上部 A 充气，B 已隔离保气。
+const uint16_t WARM_A_HOLD_MS = 200;          // A 保持，再接 C。
+const uint16_t WARM_C_FILL_MS = 150;          // 下部 C 充气，A、B 已隔离保气。
+const uint16_t WARM_C_HOLD_MS = 200;          // C 保持，随后三囊一起保气。
+const uint16_t WARM_ALL_HOLD_MS = 2000;       // 三囊入口都关闭，保气 2 秒。
+const uint16_t WARM_AC_VENT_MS = 850;         // 只放掉 A、C 的气，B 保持关闭。
+const uint16_t WARM_B_LAST_HOLD_MS = 700;     // 两端放气结束后，B 继续贴住的时间。
+const uint16_t WARM_B_VENT_MS = 850;          // 仅轮间使用，先让 B 单独回落再开始下一轮。
 
-// 【2 温暖】A先充、B再充、C最后充；已充的气囊隔离，最后三个一起保持。
-const uint16_t WARM_FILL_MS = 150;            // A/B/C各自开泵充气150毫秒。
-const uint16_t WARM_STEP_HOLD_MS = 350;       // 每个气囊充完后等待350毫秒，再处理下一个。
-const uint16_t WARM_ALL_HOLD_MS = 1800;       // 全部充完，关闭三个入口，隔离保气1800毫秒。
-// 温暖最后的放气等待时间使用上面的END_VENT_MS。
+// 【3 平淡】A → B → C 依次呼吸。保留每囊的保持和回落，放气结束即切换。
+const uint8_t CALM_ROUNDS = 2;                // A、B、C 各起伏一次算一轮。
+const uint16_t CALM_FILL_MS = 180;            // 每囊充气。
+const uint16_t CALM_HOLD_MS = 900;            // 每囊停泵保持。
+const uint16_t CALM_VENT_MS = 1500;           // 每囊放气回落。
+const uint16_t CALM_GAP_MS = 0;               // 回落后的额外停顿，0 表示直接换阀。
 
-// 【3 平淡（呼吸）】A→B→C依次充气、保持、放气；较长停留和间隔形成舒缓节奏。
-// 与喜悦区分：每次充气更短，保持/放气/间隔更长，重复轮数更少。
-// 这里调节的是动作节奏；真正缓慢的鼓起/回落仍取决于气路流量，不能靠延长时间保证。
-const uint8_t CALM_ROUNDS = 2;                // A→B→C算一轮；呼吸动作重复2轮，然后全部泄气结束。
-const uint16_t CALM_FILL_MS = 180;            // 每囊开泵充气180毫秒；比当前喜悦的250毫秒短。
-const uint16_t CALM_HOLD_MS = 900;            // 每囊充完停泵保持900毫秒，拉开呼吸节奏。
-const uint16_t CALM_VENT_MS = 1500;           // 当前气囊接通排气1500毫秒，留出回落时间。
-const uint16_t CALM_GAP_MS = 600;             // 回落后间隔600毫秒，再换下一个气囊。
-// 当前每囊节拍约3.28秒；两轮动作加结尾泄气约21.68秒，不含开头2秒准备泄气。
-
-// 【4 悲伤（抽噎）】仅A动作；每轮先长保持一次，再接4次短促充放气，共3轮。
-const uint8_t SAD_BAGS = BAG_A;               // 选A；若以后改成B，写BAG_B；选A+B，写BAG_A | BAG_B。
-const uint8_t SAD_ROUNDS = 3;                 // “长保持一次+短促抽噎4次”算一整轮，连续做3轮。
-const uint16_t SAD_FILL_MS = 200;             // 每轮开头：充气200毫秒。
-const uint16_t SAD_HOLD_MS = 2200;            // 每轮开头：充完停泵，保持2200毫秒。
-const uint16_t SAD_VENT_MS = 300;             // 每轮开头：打开排气，放气300毫秒。
-const uint16_t SAD_GAP_MS = 100;              // 上述放气后间隔100毫秒，再接下面的4次短促动作。
-const uint8_t SAD_SOB_COUNT = 4;              // 每轮短促充放气的次数；3轮一共有12次短促动作。
-const uint16_t SAD_SOB_FILL_MS = 250;         // 每次短促动作：开泵充气250毫秒，不加保持段。
-const uint16_t SAD_SOB_VENT_MS = 100;         // 每次短促动作：充完立即停泵、打开排气，放气100毫秒。
-// 每次开泵前仍等待VALVE_SETTLE_MS（当前100毫秒），让阀门先到位。
-// 4次短促动作结束后直接进入下一轮；轮与轮之间不额外添加停顿。
-// 当前3轮动作加结尾泄气约16.1秒，不含开头2秒准备泄气。
-// 放气时间是阀门打开的等待时间，不会直接调节放气速度；慢回落需气路限流配合。
+// 【4 悲伤】每轮 A 长保持一次，然后 A → B → C 各抽噎一次。
+const uint8_t SAD_ROUNDS = 3;                 // 沿用三轮。每轮有一次长动作和三次短动作。
+const uint16_t SAD_ROUND_VENT_MS = 800;       // 第一、二轮结束后，三囊一起排气，再开始下一轮。
+const uint16_t SAD_FILL_MS = 350;             // 开头只给 A 充气。
+const uint16_t SAD_HOLD_MS = 1500;            // 停泵并关闭 A 入口，隔离保气 1.5 秒。
+const uint16_t SAD_VENT_MS = 500;             // A 长保持结束后单独放气。
+const uint16_t SAD_GAP_MS = 100;              // 沿用原版，长动作放气后停顿，再做 A、B、C 三次短动作。
+const uint16_t SAD_SOB_FILL_MS = 250;         // 短动作每囊充气，充完立即放气。
+const uint16_t SAD_SOB_VENT_MS = 150;         // 每次短抽噎后，当前气囊单独放气的时间。
 
 // 【5 愤怒】A+B+C同时充气→保持→同时放气；按指定次数重复。
 const uint8_t ANGER_BAGS = ALL_BAGS;          // 同时动作的组合；也可写BAG_A | BAG_C等。
-const uint8_t ANGER_ROUNDS = 3;               // 重复3次。
+const uint8_t ANGER_ROUNDS = 4;               // 重复4次。
 const uint16_t ANGER_FILL_MS = 300;           // 每次同时给选中的气囊充气300毫秒。
 const uint16_t ANGER_HOLD_MS = 180;           // 每次充完保持180毫秒。
-const uint16_t ANGER_VENT_MS = 650;           // 每次一起放气650毫秒，再进入下一次。
+const uint16_t ANGER_VENT_MS = 450;           // 每次一起放气450毫秒，再进入下一次。
 
 // 【软件超时限制】不是气压保护；通常先保留这两个数值。
 const uint16_t MAX_PUMP_ON_MS = 500;          // 连续开泵达到500毫秒就强制停止；各充气时长应小于此值。
@@ -153,8 +153,9 @@ void ventAll() {
 // 往步骤表里添加一步。调用顺序：时间、打开哪些气囊、是否开泵、是否打开排气。
 // 例：addStep(1500, BAG_A, false, true) = 仅A接通排气，停泵，等待1.5秒。
 bool addStep(uint16_t ms, uint8_t bags, bool pump, bool exhaust) {
+  if (ms == 0) return !pump; // 跳过零时长的保持或间隔，避免短暂切换阀门。开泵时长必须大于 0。
   if (stepCount >= MAX_STEPS || bags > ALL_BAGS ||
-      (pump && (bags == 0 || exhaust || ms > MAX_PUMP_ON_MS))) {
+      (pump && (bags == 0 || exhaust || ms >= MAX_PUMP_ON_MS))) {
     return false; // 容量不足、气路参数错误或充气超出限制时，不添加步骤。
   }
   steps[stepCount++] = {ms, bags, pump, exhaust};
@@ -169,6 +170,11 @@ bool fillBag(uint8_t bags, uint16_t fillMs, uint16_t holdMs) {
          addStep(holdMs, bags, false, false);          // 停泵保气，持续holdMs毫秒。
 }
 
+// 完成一次起伏，依次切阀、充气、保持、放气。保持为 0 时，停泵后直接放气。
+bool pulseBag(uint8_t bags, uint16_t fillMs, uint16_t holdMs, uint16_t ventMs) {
+  return fillBag(bags, fillMs, holdMs) && addStep(ventMs, bags, false, true);
+}
+
 // ==================== 五、五种情绪的动作组合 ====================
 // 时间都引用上方参数区。只有想改动作顺序时，才需要修改这里。
 // ok &= 的意思是记录步骤是否添加成功；只要有一步失败，整个模式就不会启动。
@@ -176,49 +182,55 @@ bool buildMode(uint8_t mode) {
   stepCount = 0; // 清空上一种模式的步骤数量。
   bool ok = true;
   switch (mode) {
-    case 1: // 输入1：喜悦，A→B→C依次鼓起和回落。
-      for (uint8_t round = 0; round < JOY_ROUNDS; ++round) { // 控制整轮重复次数。
-        for (uint8_t bag = 0; bag < 3; ++bag) { // 按A、B、C的顺序，依次处理三个气囊。
-          const uint8_t mask = 1U << bag; // 分别得到BAG_A、BAG_B、BAG_C。
-          ok &= fillBag(mask, JOY_FILL_MS, JOY_HOLD_MS); // 当前气囊充气，然后停泵保持。
-          ok &= addStep(JOY_VENT_MS, mask, false, true); // 当前气囊接通排气，回落。
-          ok &= addStep(JOY_GAP_MS, NO_BAGS, false, true); // 关闭三个入口，间隔后换下一个。
+    case 1: // 喜悦，最后一次轻弹放气后直接接下一轮的 C。
+      for (uint8_t round = 0; round < JOY_ROUNDS; ++round) {
+        ok &= pulseBag(BAG_C, JOY_C_FILL_MS, JOY_C_HOLD_MS, JOY_C_VENT_MS);
+        ok &= pulseBag(BAG_B, JOY_B_FILL_MS, JOY_B_HOLD_MS, JOY_B_VENT_MS);
+        ok &= pulseBag(BAG_A, JOY_A_FILL_MS, JOY_A_HOLD_MS, JOY_A_VENT_MS);
+        ok &= addStep(JOY_BOUNCE_GAP_MS, NO_BAGS, false, true);
+        ok &= pulseBag(BAG_A, JOY_BOUNCE_FILL_MS, JOY_BOUNCE_HOLD_MS, JOY_BOUNCE_VENT_MS);
+      }
+      break;
+    case 2: // 温暖，每轮 B 先贴住，A、C 跟上，两端先松开，B 最后松开。
+      for (uint8_t round = 0; round < WARM_ROUNDS; ++round) {
+        ok &= fillBag(BAG_B, WARM_B_FILL_MS, WARM_B_HOLD_MS);
+        ok &= fillBag(BAG_A, WARM_A_FILL_MS, WARM_A_HOLD_MS);
+        ok &= fillBag(BAG_C, WARM_C_FILL_MS, WARM_C_HOLD_MS);
+        ok &= addStep(WARM_ALL_HOLD_MS, NO_BAGS, false, false);    // 三囊隔离保气。
+        ok &= addStep(WARM_AC_VENT_MS, BAG_A | BAG_C, false, true); // 只让两端接通排气，B 继续保气。
+        ok &= addStep(WARM_B_LAST_HOLD_MS, NO_BAGS, false, true);  // 两端放气结束，B 继续保持。
+        if (round + 1 < WARM_ROUNDS) {
+          ok &= addStep(WARM_B_VENT_MS, BAG_B, false, true); // 轮间只放 B，最后一轮直接进入统一排气。
         }
       }
       break;
-    case 2: // 输入2：温暖，A→B→C依次累积充气，最后一起保持。
-      for (uint8_t bag = 0; bag < 3; ++bag) {
-        // 选通下一个气囊时，其他气囊入口会关闭，已充好的气囊就被隔离。
-        ok &= fillBag(1U << bag, WARM_FILL_MS, WARM_STEP_HOLD_MS);
-      }
-      ok &= addStep(WARM_ALL_HOLD_MS, NO_BAGS, false, false); // 三个入口及排气全关，隔离保持。
-      break;
-    case 3: // 输入3：平淡（呼吸），A→B→C依次起伏，节奏比喜悦舒缓。
-      for (uint8_t round = 0; round < CALM_ROUNDS; ++round) { // 重复指定轮数。
-        for (uint8_t bag = 0; bag < 3; ++bag) { // 顺序为A、B、C，每次只给一个气囊充气。
-          const uint8_t mask = 1U << bag;
-          ok &= fillBag(mask, CALM_FILL_MS, CALM_HOLD_MS); // 充气后长一些保持，形成停留。
-          ok &= addStep(CALM_VENT_MS, mask, false, true); // 只让当前气囊接通排气、回落。
-          ok &= addStep(CALM_GAP_MS, NO_BAGS, false, true); // 停顿后再轮到下一个气囊。
+    case 3: // 平淡，每囊完成一次呼吸再切到下一囊。
+      for (uint8_t round = 0; round < CALM_ROUNDS; ++round) {
+        for (uint8_t bag = 0; bag < 3; ++bag) {
+          ok &= pulseBag(1U << bag, CALM_FILL_MS, CALM_HOLD_MS, CALM_VENT_MS);
+          ok &= addStep(CALM_GAP_MS, NO_BAGS, false, true);
         }
       }
       break;
-    case 4: // 输入4：悲伤抽噎，每轮“长保持一次+短促4次”，整轮重复3轮。
-      for (uint8_t round = 0; round < SAD_ROUNDS; ++round) { // 控制整轮抽噎的次数。
-        ok &= fillBag(SAD_BAGS, SAD_FILL_MS, SAD_HOLD_MS); // 先A充气200毫秒，再保持2200毫秒。
-        ok &= addStep(SAD_VENT_MS, SAD_BAGS, false, true); // A接通排气，放气300毫秒。
-        ok &= addStep(SAD_GAP_MS, NO_BAGS, false, true); // 间隔100毫秒，随后开始短促抽噎。
-        for (uint8_t sob = 0; sob < SAD_SOB_COUNT; ++sob) { // 每轮追加4次短促充放气。
-          ok &= addStep(VALVE_SETTLE_MS, SAD_BAGS, false, false); // 先停泵、关排气，等待阀门到位。
-          ok &= addStep(SAD_SOB_FILL_MS, SAD_BAGS, true, false); // A充气250毫秒。
-          ok &= addStep(SAD_SOB_VENT_MS, SAD_BAGS, false, true); // 不加保持，立即转为放气100毫秒。
+    case 4: // 悲伤，A 长保持后，A、B、C 依次短促起伏。共用排气阀，充放气不重叠。
+      for (uint8_t round = 0; round < SAD_ROUNDS; ++round) {
+        // 本轮的长动作单独关阀保气。长、短动作开泵前都先等 VALVE_SETTLE_MS。
+        ok &= fillBag(BAG_A, SAD_FILL_MS, 0);             // 切阀并给 A 充气，跳过默认的开阀保持。
+        ok &= addStep(SAD_HOLD_MS, NO_BAGS, false, false); // 停泵，关三囊入口和排气阀，让 A 保气。
+        ok &= addStep(SAD_VENT_MS, BAG_A, false, true);    // 重新打开 A 入口和公共排气阀。
+        ok &= addStep(SAD_GAP_MS, NO_BAGS, false, true); // 长动作与第一次抽噎之间的停顿。
+        for (uint8_t bag = 0; bag < 3; ++bag) {
+          // 0 表示充完立即放气。当前囊的放气计时结束后，才切换下一囊。
+          ok &= pulseBag(1U << bag, SAD_SOB_FILL_MS, 0, SAD_SOB_VENT_MS);
+        }
+        if (round + 1 < SAD_ROUNDS) {
+          ok &= addStep(SAD_ROUND_VENT_MS, ALL_BAGS, false, true); // 轮间三囊同排，最后一轮使用统一结束排气。
         }
       }
       break;
-    case 5: // 输入5：愤怒，目前A+B+C同时鼓起、同时回落。
-      for (uint8_t round = 0; round < ANGER_ROUNDS; ++round) { // 控制重复次数。
-        ok &= fillBag(ANGER_BAGS, ANGER_FILL_MS, ANGER_HOLD_MS); // 组合一起充气、保持。
-        ok &= addStep(ANGER_VENT_MS, ANGER_BAGS, false, true); // 组合一起放气。
+    case 5: // 愤怒，沿用原版三囊同步起伏的节奏。
+      for (uint8_t round = 0; round < ANGER_ROUNDS; ++round) {
+        ok &= pulseBag(ANGER_BAGS, ANGER_FILL_MS, ANGER_HOLD_MS, ANGER_VENT_MS);
       }
       break;
     default:
@@ -233,7 +245,9 @@ void startStep() {
   const Step &s = steps[stepIndex]; // 取出当前步骤。
   if (!s.pump) setPump(false); // 非充气步骤，先停泵，再切换阀门。
   setExhaust(s.exhaustOpen);   // 设置公共排气阀。
-  for (uint8_t i = 0; i < 3; ++i) setBranch(i, s.openBags & (1U << i)); // 设置A/B/C入口。
+  // 换囊时先发出关闭旧入口的指令，再打开新入口（包括 C 切回 A）。
+  for (uint8_t i = 0; i < 3; ++i) if (!(s.openBags & (1U << i))) setBranch(i, false);
+  for (uint8_t i = 0; i < 3; ++i) if (s.openBags & (1U << i)) setBranch(i, true);
   if (s.pump) setPump(true);   // 充气前已有等待阀门到位的步骤，这里正式开泵。
   stepStarted = millis();     // 记录本步骤开始时间。
 }

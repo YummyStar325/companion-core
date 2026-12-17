@@ -187,6 +187,12 @@
     .whale-perch[data-emotion="calm"] .whale-sprite { animation: gentleFloat 2.8s ease-in-out infinite; }
     .whale-perch[data-emotion="warm"] .whale-sprite { animation: gentleFloat 2.1s ease-in-out infinite; }
     .whale-perch[data-emotion="sad"] .whale-sprite { animation: sadSway 3.0s ease-in-out infinite; }
+    .whale-perch[data-phase] .whale-sprite { animation: none; transition: none; }
+    .whale-perch .whale-sprite.mimic-strip {
+      height: auto;
+      aspect-ratio: 256 / 208;
+      object-fit: cover;
+    }
     @keyframes gentleFloat {
       0%, 100% { transform: translateY(0px); }
       50% { transform: translateY(-3.5px); }
@@ -1041,6 +1047,7 @@
 
   <div id="toast" class="toast"></div>
 
+  <script src="assets/whale/mimic.js"></script>
   <script>
     const STORAGE_KEY = "companion_core_api_cfg_v1";
     const SKIN_STORAGE_KEY = "companion_core_whale_skin_v1";
@@ -1607,13 +1614,7 @@
 
     // Pure Model-Driven 6-Frame Whale Companion Player (aligned 1-to-1 with Arduino 5 emotions)
     const WhaleCompanion = (() => {
-      const STATES = {
-        calm:  { duration: 1200, loops: 0 },
-        joy:   { duration: 660,  loops: 2 },
-        warm:  { duration: 880,  loops: 0 },
-        sad:   { duration: 1200, loops: 0 },
-        angry: { duration: 640,  loops: 3 }
-      };
+      const EMOTIONS = window.MomoTiming.patterns.slice(1).map(p => p.name);
       const CLUSTER_TO_WHALE = {
         joy: "joy", happy: "joy",
         warmth: "warm", warm: "warm", affectionate: "warm", affection: "warm", shy: "warm",
@@ -1642,7 +1643,8 @@
       let frame = 0;
       let timer = null;
       let paused = false;
-      let cycle = 0;
+      let pose = null;
+      const stripPath = key => `assets/whale/mimic/${key}.png`;
       const preloadedSkins = new Set();
 
       // Position state: perched on composer rim by default (right side facing left across input)
@@ -1770,7 +1772,11 @@
       function preloadSkin(sk) {
         if (preloadedSkins.has(sk)) return;
         preloadedSkins.add(sk);
-        Object.keys(STATES).forEach(emo => {
+        EMOTIONS.forEach(emo => {
+          if (sk === "classic") {
+            new Image().src = stripPath(emo);
+            if (emo !== "calm") return;
+          }
           for (let i = 1; i <= 6; i++) {
             const pre = new Image();
             pre.src = framePath(sk, emo, i);
@@ -1787,29 +1793,45 @@
         img.src = framePath(skin, emotion, frame + 1);
       }
 
-      function tick() {
-        if (paused) return;
-        const cfg = STATES[emotion];
-        if (frame < 5) {
-          renderFrame(frame + 1);
-          timer = setTimeout(tick, cfg.duration / 6);
-          return;
-        }
-        cycle += 1;
-        if (cfg.loops && cycle >= cfg.loops) {
-          renderFrame(0);
-          timer = setTimeout(() => { cycle = 0; tick(); }, Math.max(680, cfg.duration * 0.85));
-          return;
-        }
-        renderFrame(0);
-        timer = setTimeout(tick, cfg.duration / 6);
-      }
-
       function play() {
         stop();
-        paused = false;
-        timer = setTimeout(tick, STATES[emotion].duration / 6);
+        if (!paused && !pose) timer = setTimeout(() => {
+          renderFrame((frame + 1) % 6);
+          play();
+        }, 200);
       }
+
+      function drawPose(next) {
+        if (paused) return;
+        if (!next?.emotion) {
+          if (!pose && timer !== null) return;
+          pose = null;
+          emotion = perch.dataset.emotion = "calm";
+          delete perch.dataset.phase;
+          img.classList.remove("mimic-strip");
+          img.style.objectPosition = "";
+          renderFrame(0);
+          play();
+          return;
+        }
+        if (pose?.emotion === next.emotion && pose.frame === next.frame &&
+            pose.step.phase === next.step.phase) return;
+        stop();
+        pose = next;
+        emotion = perch.dataset.emotion = next.emotion;
+        perch.dataset.phase = next.step.phase;
+        if (skin === "classic") {
+          img.classList.add("mimic-strip");
+          const src = stripPath(emotion);
+          if (img.getAttribute("src") !== src) img.src = src;
+          img.style.objectPosition = (next.frame / 11 * 100) + "% 50%";
+        } else {
+          img.classList.remove("mimic-strip");
+          img.style.objectPosition = "";
+          renderFrame(Math.floor(next.frame / 2));
+        }
+      }
+      const motion = window.MomoTiming.createPlayer(drawPose);
 
       function popBadge() {
         perch.classList.remove("pulse");
@@ -1823,28 +1845,21 @@
         localStorage.setItem(SKIN_STORAGE_KEY, skin);
         preloadSkin(skin);
         skinCards.forEach(c => c.classList.toggle("active", c.dataset.skin === skin));
-        renderFrame(frame);
+        if (pose) {
+          const current = pose;
+          pose = null;
+          drawPose(current);
+        } else renderFrame(frame);
         popBadge();
       }
 
-      function setEmotion(key, { animatePulse = false } = {}) {
-        const mapped = STATES[key] ? key : (CLUSTER_TO_WHALE[key] || "calm");
-        const changed = mapped !== emotion;
-        emotion = mapped;
-        cycle = 0;
-        renderFrame(0);
-        perch.dataset.emotion = emotion;
-        if (animatePulse && changed) popBadge();
-        if (!paused) play();
+      function setEmotion(key) {
+        const target = CLUSTER_TO_WHALE[key] || LABEL_MAP[key] || key;
+        motion.play(EMOTIONS.indexOf(target) + 1, true);
       }
 
       function setEmotionFromCluster(clusterId, clusterLabel) {
-        const target = CLUSTER_TO_WHALE[clusterId] || LABEL_MAP[clusterLabel] || "calm";
-        setEmotion(target, { animatePulse: true });
-      }
-
-      function setEmotionFromLabel(label) {
-        setEmotion(STATES[label] ? label : (LABEL_MAP[label] || CLUSTER_TO_WHALE[label] || "calm"), { animatePulse: true });
+        setEmotion(CLUSTER_TO_WHALE[clusterId] || LABEL_MAP[clusterLabel]);
       }
 
       skinCards.forEach(c => c.addEventListener("click", () => {
@@ -1854,17 +1869,18 @@
 
       preloadSkin(skin);
       setSkin(skin);
-      setEmotion("calm");
+      drawPose(null);
       requestAnimationFrame(syncPosition);
 
       return {
         setSkin,
         setEmotion,
         setEmotionFromCluster,
-        setEmotionFromLabel,
+        setEmotionFromLabel: setEmotion,
+        motion,
         syncPosition,
         resetToComposer,
-        pause() { paused = true; stop(); },
+        pause() { motion.stop(); paused = true; stop(); },
         resume() { if (paused) { paused = false; play(); } }
       };
     })();
@@ -1882,6 +1898,7 @@
         sadness: "4", sad: "4", caring: "4",
         anger: "5", angry: "5", pouting: "5"
       };
+      const motion = window.WhaleCompanion?.motion;
       const MODE_NAME = { "0": "STOP+VENT", "1": "JOY", "2": "WARMTH", "3": "CALM", "4": "SADNESS", "5": "ANGER" };
 
       const btnConnect = document.getElementById("btnArduinoConnect");
@@ -1982,12 +1999,13 @@
             while ((nl = buf.indexOf("\n")) !== -1) {
               const line = buf.slice(0, nl).trim();
               buf = buf.slice(nl + 1);
-              if (line) addLog("rx", line);
+              if (line) { addLog("rx", line); motion?.receive(line); }
             }
           }
         } catch (err) {
           if (reading) addLog("sys", `串口断开: ${err.message}`);
         } finally {
+          motion?.stop();
           try { reader?.releaseLock(); } catch {}
           reader = null;
         }
@@ -2050,6 +2068,7 @@
       }
 
       async function disconnect() {
+        motion?.stop();
         if (transport === "webserial") {
           reading = false;
           ready = false;
@@ -2078,6 +2097,7 @@
         if (!MODE_NAME[clean]) return { sent: false, cmd: clean, reason: "invalid_cmd" };
 
         if (transport === "webserial" && writer && port) {
+          const abort = motion?.play(clean);
           try {
             const data = new TextEncoder().encode(`${clean}\n`);
             await writer.write(data);
@@ -2085,6 +2105,7 @@
             addLog("tx", `CMD ${clean} (${MODE_NAME[clean]})`);
             return { sent: true, cmd: clean, mode: MODE_NAME[clean], emotion_id: emotionId, reason: "ok" };
           } catch (err) {
+            abort?.();
             addLog("sys", `发送失败: ${err.message}`);
             return { sent: false, cmd: clean, reason: "write_error", error: err.message };
           }
@@ -2096,6 +2117,7 @@
               method: "POST",
               body: JSON.stringify({ cmd: clean, emotion_id: emotionId })
             });
+            if (res.sent) motion?.play(clean);
             if (res.status) syncFromBackendStatus(res.status);
             return res;
           } catch (err) {
@@ -2107,6 +2129,7 @@
       }
 
       async function sendStop() {
+        motion?.stop();
         if (transport === "webserial" && writer) {
           const r = await sendCommand("0", "stop");
           if (r.sent) toast("已发送急停放气指令 (0)");
@@ -2131,6 +2154,7 @@
 
         // If backend already dispatched via Python pyserial, just sync its status/logs
         if (em.arduino_dispatch && em.arduino_dispatch.sent) {
+          motion?.play(em.arduino_dispatch.cmd);
           if (useBackend) {
             try {
               const st = await apiJson("/api/arduino/status");
@@ -2141,10 +2165,17 @@
         }
 
         // Otherwise dispatch via browser Web Serial if connected
-        if (transport !== "webserial" || !writer || !ready) return em.arduino_dispatch || null;
-        if (!chkAuto.checked) return { sent: false, cmd: resolveCmd(em.stable.cluster_id, em.stable_cluster), reason: "auto_sync_disabled" };
-
+        if (transport !== "webserial" || !writer || !ready) {
+          if (transport === "none" || em.arduino_dispatch?.reason === "auto_sync_disabled") {
+            motion?.play(resolveCmd(em.stable.cluster_id, em.stable_cluster), true);
+          }
+          return em.arduino_dispatch || null;
+        }
         const cmd = resolveCmd(em.stable.cluster_id, em.stable_cluster);
+        if (!chkAuto.checked) {
+          motion?.play(cmd, true);
+          return { sent: false, cmd, reason: "auto_sync_disabled" };
+        }
         if (!cmd) return null;
         const mode = selTrigger.value;
         const shouldFire = (mode === "every_turn")
@@ -2157,6 +2188,7 @@
 
       function syncFromBackendStatus(st) {
         if (!st) return;
+        if (transport === "backend" && !st.connected) motion?.stop();
         backendConnected = !!st.connected;
         backendPortLabel = st.port || "";
         if (transport !== "webserial") {
@@ -2292,8 +2324,7 @@
         `V:${mood.ema_valence >= 0 ? "+" : ""}${mood.ema_valence.toFixed(2)} A:${mood.ema_arousal.toFixed(2)}`;
       document.documentElement.style.setProperty("--mood-tint", hexToSoftRgba(active.color, 0.30));
 
-      // Automatically drive the pixel whale animation & highlight active Arduino mode (1~5)
-      WhaleCompanion.setEmotionFromCluster(active.id, active.label);
+      // History / settings refreshes must not restart a physical action.
       ArduinoLink.highlightMode(active.id);
 
       const sx = Math.max(-88, Math.min(88, mood.ema_valence * 88));
@@ -2629,6 +2660,7 @@
     });
 
     document.getElementById("btnReset").addEventListener("click", async () => {
+      WhaleCompanion.motion.stop();
       let backendHandledStop = false;
       if (useBackend) {
         const data = await apiJson("/api/reset", { method: "POST" });

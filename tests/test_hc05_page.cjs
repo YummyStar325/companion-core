@@ -100,6 +100,11 @@ function fixture({ serial = false } = {}) {
     clock = target;
     await new Promise(setImmediate);
   };
+  const { createPlayer } = require('../demo/static/assets/whale/mimic.js');
+  window.WhaleCompanion = { motion: createPlayer(
+    state => { window.pose = state; }, () => clock,
+    fn => schedule(fn, 10), id => timers.delete(id)
+  ) };
   const context = vm.createContext({
     window, document, navigator, CustomEvent, TextEncoder, TextDecoder,
     localStorage: { getItem: () => null, setItem() {} },
@@ -221,4 +226,27 @@ test('GATT success without UNO ACK produces a separate diagnostic message', asyn
   assert.ok(f.elements.get('arduinoLog').children.some(entry => entry.textContent.includes('未收到UNO的ACK')));
   assert.equal(f.link.isConnected(), true);
   await f.link.disconnect();
+});
+
+test('one BLE dispatch keeps the same sad sprite through both pauses, then idles before DONE', async () => {
+  const f = fixture();
+  await f.link.connectBLE();
+  const reply = { stable: { cluster_id: 'sadness', switched: false } };
+  await f.link.dispatchEmotion(reply);
+  await f.advance(2010);
+  f.ble.options.onLine('START 4');
+  await f.advance(100);
+  assert.equal(f.window.pose.emotion, 'sad');
+  await f.advance(3950);
+  assert.equal(f.window.pose.step.phase, 'between');
+  assert.equal((await f.link.dispatchEmotion(reply)).reason, 'unchanged_mood');
+  await f.advance(4850);
+  assert.equal(f.window.pose.step.phase, 'between');
+  await f.advance(4840);
+  assert.equal(f.window.pose.step.phase, 'vent');
+  await f.advance(10);
+  assert.equal(f.window.pose, null);
+  assert.deepEqual(f.writes.filter(cmd => cmd !== '?'), ['4\n']);
+  f.ble.options.onLine('DONE');
+  assert.equal(f.window.pose, null);
 });
