@@ -213,6 +213,18 @@ class TestMoodInertiaStabilizer(unittest.TestCase):
 
 
 class TestArduinoSerialBridgeAndLinkage(unittest.TestCase):
+    def test_first_calm_reply_runs_breathing_once(self) -> None:
+        bridge = ArduinoSerialBridge(serial_factory=_FakeSerialPort, reset_wait_s=0.0)
+        try:
+            bridge.connect("COM3")
+            first = bridge.dispatch_from_classification(cluster_id="calm", switched=False, turn_count=1)
+            self.assertTrue(first["sent"])
+            self.assertEqual(first["cmd"], "3")
+            second = bridge.dispatch_from_classification(cluster_id="calm", switched=False, turn_count=2)
+            self.assertEqual(second["reason"], "unchanged_mood")
+        finally:
+            bridge.disconnect()
+
     def test_command_resolution_and_serial_dispatch(self) -> None:
         self.assertEqual(resolve_arduino_command("joy"), "1")
         self.assertEqual(resolve_arduino_command("warmth"), "2")
@@ -449,6 +461,11 @@ class TestFastAPIDemoEndpoints(unittest.TestCase):
             return st, json.loads(text)
 
         async def scenario() -> None:
+            for script in ("hc05-ble.js", "hc05-page.js"):
+                st, text = await call_asgi_raw("GET", f"/assets/ble/{script}")
+                self.assertEqual(st, 200)
+                self.assertEqual(text, (ROOT / "demo/static/assets/ble" / script).read_bytes().decode("utf-8"))
+
             st, health = await call_asgi("GET", "/api/health")
             self.assertEqual(st, 200)
             self.assertEqual(health["status"], "ok")
@@ -517,6 +534,11 @@ class TestStdlibServerFallback(unittest.TestCase):
         th = threading.Thread(target=httpd.serve_forever, daemon=True)
         th.start()
         try:
+            for script in ("hc05-ble.js", "hc05-page.js"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/assets/ble/{script}", timeout=5) as resp:
+                    self.assertIn("javascript", resp.headers["Content-Type"])
+                    self.assertEqual(resp.read(), (ROOT / "demo/static/assets/ble" / script).read_bytes())
+
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as resp:
                 health = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(health["status"], "ok")
